@@ -139,7 +139,7 @@ def classified_lengths(engine: Engine, workout_id: int | None = None,
     df, _ = analyze.read_structure(df, params, pat.from_params(params), readings,
                                    trains, im)
 
-    df = analyze.enforce_rep_consistency(df)
+    df = analyze.label_too_fast(analyze.enforce_rep_consistency(df))
     df = plan_.apply_labels(df, plan_.labels(readings), plan_.shapes(readings))
     df = learn.apply_labels(df, db.load_labels(engine, workout_id))
     return correct_wall_time(df)

@@ -586,3 +586,36 @@ def test_a_merge_in_a_set_too_short_for_its_own_median_is_still_found():
 def test_a_lone_slow_record_with_no_swimming_beside_it_is_left_alone():
     df = _featured([52.0] + [25.0] * 12, gaps=[0] + [20.0, 0] * 6)
     assert analyze.detect_merges(df) == []
+
+
+def _fast_frame(paces, reps, hr=None):
+    import pandas as pd
+    n = len(paces)
+    return pd.DataFrame(dict(workout_id=1, idx=range(1, n + 1), rep_id=reps,
+                             pace_s=paces, free_ref_s=23.2, length_factor=1.0,
+                             hr_abs=hr if hr is not None else [150.0] * n,
+                             predicted="freestyle", pattern=None))
+
+
+def test_absurdly_fast_reps_are_drill():
+    # 2026-12-06: flip-turn practice logged 15.2-18.4 s lengths on a 23.2 s day.
+    out = analyze.label_too_fast(_fast_frame([15.2, 24.0, 23.2], [1, 2, 2]))
+    assert out["predicted"].tolist() == ["drill", "freestyle", "freestyle"]
+
+
+def test_one_fast_record_inside_a_continuous_swim_is_not_drill():
+    # 10/30: a misplaced wall inside a planned free 200, not a drill.
+    out = analyze.label_too_fast(_fast_frame([24.0, 18.4, 25.6, 24.8], [1] * 4))
+    assert (out["predicted"] == "freestyle").all()
+
+
+def test_a_fast_rep_at_resting_heart_rate_is_drill():
+    hr = [100.0] + [150.0] * 10
+    out = analyze.label_too_fast(_fast_frame([20.0] + [24.0] * 10, list(range(1, 12)), hr))
+    assert out["predicted"].iloc[0] == "drill"
+    assert (out["predicted"].iloc[1:] == "freestyle").all()
+
+
+def test_a_fast_rep_while_working_hard_stays_free():
+    out = analyze.label_too_fast(_fast_frame([20.0] + [24.0] * 10, list(range(1, 12))))
+    assert (out["predicted"] == "freestyle").all()

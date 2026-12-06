@@ -246,6 +246,52 @@ def detect_junk(df: pd.DataFrame, hr: dict[int, np.ndarray]) -> list[tuple[int, 
     return out
 
 
+# Mid-workout, a "length" far faster than this swimmer swims a 25 is not a 25 of
+# any stroke: 2026-12-06 after the main set, he did flip-turn practice and Polar
+# logged 15.2-18.4 s lengths against a day's free of 23.2 s. He said: count the
+# distance, but anything absurdly fast is drill by default. "Absurd" is under 80%
+# of the day's free: faster than his confirmed sprint finish (17.6 s on a 23.2 s
+# day, 10/6), which a plan names free and so keeps. Repaired records are left to
+# the repair (their factor already says what Polar got wrong), and a plan or a
+# correction outranks this, because both are applied after it.
+#
+# Slower than that, a fast length is still drill when the heart says nobody was
+# racing: under 90% of the day's free at a heart rate below the day's 10th-
+# percentile length (12/6: 19.2-20.8 s turns at 99-105 bpm on a day that worked
+# at 150+). A real sprint 25 is never swum at resting heart rate.
+TOO_FAST_RATIO = 0.80
+FAST_AT_REST_RATIO = 0.90
+
+
+def label_too_fast(df: pd.DataFrame) -> pd.DataFrame:
+    """Call drill every length absurdly fast for the day."""
+    if df.empty or "free_ref_s" not in df.columns:
+        return df
+    pace = df["pace_s"]                 # per real length, after any repair
+    factor = (df["length_factor"] if "length_factor" in df.columns
+              else pd.Series(1.0, index=df.index))
+    # Merges are kept: a "75" of 19.2 s lengths is the merge repair being fooled
+    # by its fast neighbours. Split records (factor under 1) are the repair's.
+    # Judged per REP: one fast record inside a continuous swim is Polar putting
+    # a wall in the wrong place (10/30's planned free 200s), not a drill.
+    whole = factor >= 1.0 - 1e-9
+    keys = [df["workout_id"], df["rep_id"]] if "rep_id" in df.columns else [df.index]
+    ratio = (pace / df["free_ref_s"]).groupby(keys).transform("mean")
+    hit = whole & (ratio < TOO_FAST_RATIO)
+    if "hr_abs" in df.columns and "workout_id" in df.columns:
+        p10 = df.groupby("workout_id")["hr_abs"].transform(
+            lambda h: np.nanpercentile(h, 10) if h.notna().any() else np.nan)
+        rep_hr = df["hr_abs"].groupby(keys).transform("mean")
+        hit |= whole & (ratio < FAST_AT_REST_RATIO) & (rep_hr < p10)
+    if not hit.any():
+        return df
+    df = df.copy()
+    df.loc[hit, "predicted"] = "drill"
+    if "pattern" in df.columns:
+        df.loc[hit, "pattern"] = None
+    return df
+
+
 def load_hr(engine: Engine, workout_ids: list[int]) -> dict[int, np.ndarray]:
     """HR series per workout, indexed by whole seconds from start."""
     if not workout_ids:
@@ -1130,7 +1176,7 @@ def analyze(engine: Engine, workout_id: int | None = None,
 
     # After every automatic step and before the swimmer's own word: a rep is one
     # stroke, but a correction may say otherwise and must still win.
-    df = enforce_rep_consistency(df)
+    df = label_too_fast(enforce_rep_consistency(df))
     df = plan_.apply_labels(df, plan_.labels(readings), plan_.shapes(readings))
     df = learn.apply_labels(df, labels)
 
