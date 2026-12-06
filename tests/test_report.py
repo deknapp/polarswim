@@ -366,20 +366,52 @@ def _one_swim(times, stroke="freestyle", start=0.0, rep=1):
     return rows
 
 
-def test_a_long_first_or_last_length_loses_most_of_its_excess():
-    df = _swim(_one_swim([28.0, 23.0, 23.0, 23.0, 28.0]) + _one_swim([23.0], start=200.0, rep=2))
+def test_a_long_first_or_last_length_loses_its_wall_time():
+    df = _swim(_one_swim([26.0, 23.0, 23.0, 23.0, 28.0]) + _one_swim([23.0], start=200.0, rep=2))
     out = report.correct_wall_time(df)
-    assert out["duration_s"].tolist()[:5] == pytest.approx([25.0, 23.0, 23.0, 23.0, 25.0])
-    assert out["duration_observed_s"].tolist()[0] == 28.0
-    assert out["pace_recorded_s"].tolist()[0] == 28.0
+    # First: held to the middle less the push-off (21.0). Last: 60% of its excess.
+    assert out["duration_s"].tolist()[:5] == pytest.approx([21.0, 23.0, 23.0, 23.0, 25.0])
+    assert out["duration_observed_s"].tolist()[0] == 26.0
+    assert out["pace_recorded_s"].tolist()[0] == 26.0
     # Moved into rest: before the swim, and before whatever follows it.
-    assert out["rest_before_s"].tolist()[0] == pytest.approx(3.0)
+    assert out["rest_before_s"].tolist()[0] == pytest.approx(5.0)
     assert out["rest_before_s"].tolist()[5] == pytest.approx(3.0 + 1.6)
 
 
-def test_a_first_length_near_the_usual_time_is_left_alone():
+def test_a_first_length_gives_up_at_most_a_walls_worth_in_full():
+    out = report.correct_wall_time(_swim(_one_swim([30.0, 23.0, 23.0, 23.0])))
+    assert out["duration_s"].tolist() == pytest.approx([24.0, 23.0, 23.0, 23.0])
+
+
+def test_a_first_length_that_only_matches_the_middle_still_held_wall_time():
+    # 2026-12-06: 100s Polar read 1:33-1:38 that he swam in 1:27-1:32.
     out = report.correct_wall_time(_swim(_one_swim([24.0, 23.0, 23.0, 23.0])))
-    assert out["duration_s"].tolist() == [24.0, 23.0, 23.0, 23.0]
+    assert out["duration_s"].tolist() == pytest.approx([21.0, 23.0, 23.0, 23.0])
+
+
+def test_a_first_length_already_faster_than_the_middle_is_left_alone():
+    out = report.correct_wall_time(_swim(_one_swim([21.6, 23.2, 23.2, 23.2])))
+    assert out["duration_s"].tolist() == [21.6, 23.2, 23.2, 23.2]
+
+
+def test_a_slid_window_is_not_taken_for_wall_time():
+    # 2026-12-06's second 200: 28.0 ... 20.0. Polar moved the rep's window
+    # early; it did not add 6 s, and he swam it in 3:12 against Polar's 3:13.6.
+    out = report.correct_wall_time(_swim(_one_swim([28.0] + [24.4] * 6 + [20.0])))
+    assert out["duration_s"].iloc[0] == pytest.approx(28.0 - (5.6 - 4.4))
+    assert out["duration_s"].iloc[-1] == 20.0
+
+
+def test_a_fifty_is_read_against_its_sets_second_lengths():
+    rows = []
+    for k, (a, b) in enumerate([(24.8, 23.2), (24.8, 23.2), (26.4, 23.2)]):
+        rows += _one_swim([a, b], start=60.0 * k, rep=k + 1)
+    df = _swim(rows)
+    df["set_id"] = 1
+    out = report.correct_wall_time(df)
+    # 50s Polar read 47-50 s that he swam in 42-45: the first 25 is held to
+    # the set's second 25s less the push-off.
+    assert out["duration_s"].tolist()[::2] == pytest.approx([21.2, 21.2, 21.2])
 
 
 def test_a_detected_medley_length_is_not_compared_with_other_strokes():

@@ -163,9 +163,23 @@ def classified_lengths(engine: Engine, workout_id: int | None = None,
 # none of this has met a stopwatch, so these are estimates: they change times shown,
 # never strokes (this runs after every stroke is decided), and rankings keep
 # Polar's recorded times.
+#
+# 2026-12-06 put times on it: from memory he gave 6:30 / 4:55 x2 / 3:12 3:12 3:16 /
+# 1:27 then <=1:32 / 50s of 42-45 s for a main set Polar read at 6:32 / 5:01 4:58 /
+# 3:17 3:14 3:18 / 1:33-1:38 / 46-50 s. That error is about 4 s a rep whatever the
+# distance, so it sits at the rep's ends, and a first length that only matched the
+# middle ones still carried it. A length off a push is FASTER than one that started
+# with a turn, so a first length is held to the middle less PUSH_OFF_S, and all of
+# what it holds beyond that is wall time. With a 2-length rep there is no middle,
+# so the same set's later lengths stand in. Fitted on that one day: error per rep
+# against his times fell from 2.9 s to 1.4 s.
 FIRST_LENGTH_ESTIMATE_S = 1.6
-WALL_TIME_SHARE = 0.6
-WALL_MIN_EXCESS_S = 1.5          # Polar records in 0.8 s steps; less is noise
+PUSH_OFF_S = 2.0                 # a first length's head start over a mid-swim one
+WALL_TIME_SHARE = 0.6            # of a long LAST length's excess
+WALL_MAX_CUT_S = 6.0             # most wall time a first length gives up in full
+WALL_MIN_EXCESS_S = 0.8          # Polar records in 0.8 s steps; less is noise
+RESPLIT_MAX_LOG = 0.25           # factor within 0.78-1.28: a re-split, still one length
+WALL_MIN_IN_SET = 3              # later lengths of the stroke in the set, for short reps
 WALL_MIN_IN_REP = 2              # mid-swim lengths of the stroke in the same swim
 WALL_MIN_IN_DAY = 3              # ...or that day, for a stroke the swimmer named
 
@@ -205,20 +219,33 @@ def correct_wall_time(df: pd.DataFrame) -> pd.DataFrame:
         to_stop = np.r_[gap > analyze.REST_GAP_S, True]
         first = np.r_[True, rep[1:] != rep[:-1]]
         last = np.r_[rep[1:] != rep[:-1], True]
-        clean = ~hidden & np.isclose(factor, 1.0) & np.isin(
+        # A plan re-split (factor near 1) only spread a lopsided swim's time
+        # evenly; Polar's records are still one length each. Merges (2, 3) and
+        # false splits (0.5) are not.
+        clean = ~hidden & (np.abs(np.log(factor)) < RESPLIT_MAX_LOG) & np.isin(
             stroke.astype(str), analyze.NAMED_STROKES)
         inner = clean & ~first & ~last
+        sets = (g["set_id"].to_numpy() if "set_id" in g.columns
+                else np.full(len(g), None, dtype=object))
         in_rep: dict = {}
         in_day: dict = {}
+        in_set: dict = {}
         for i in np.flatnonzero(inner):
             in_rep.setdefault((rep[i], stroke[i]), []).append(dur[i])
             if named_by_him[i]:
                 in_day.setdefault(stroke[i], []).append(dur[i])
+        # Every length after a rep's first, for reps too short to have a middle.
+        for i in np.flatnonzero(clean & ~first):
+            if sets[i] is not None and not pd.isna(sets[i]):
+                in_set.setdefault((sets[i], stroke[i]), []).append(dur[i])
 
         def usual(i: int) -> float | None:
             same = in_rep.get((rep[i], stroke[i]), [])
             if len(same) >= WALL_MIN_IN_REP:
                 return float(np.median(same))
+            later = in_set.get((sets[i], stroke[i]), [])
+            if len(later) >= WALL_MIN_IN_SET:
+                return float(np.median(later))
             day = in_day.get(stroke[i], [])
             if named_by_him[i] and len(day) >= WALL_MIN_IN_DAY:
                 return float(np.median(day))
@@ -231,10 +258,25 @@ def correct_wall_time(df: pd.DataFrame) -> pd.DataFrame:
                 continue
             base = usual(i) if clean[i] else None
             if base is not None:
-                excess = dur[i] - base
-                if excess < WALL_MIN_EXCESS_S:
+                if at_start:
+                    # All of a normal first length's excess, but no more than a
+                    # wall's worth: a far longer one (a missed wall, a folded
+                    # break) keeps the share heart rate measured.
+                    excess = dur[i] - (base - PUSH_OFF_S)
+                    cut = max(min(excess, WALL_MAX_CUT_S),
+                              WALL_TIME_SHARE * (dur[i] - base))
+                else:
+                    excess = dur[i] - base
+                    cut = WALL_TIME_SHARE * excess
+                # A short length at the rep's other end means Polar slid the
+                # whole window rather than adding wall time: the 200 on 2026-12-06
+                # read 28.0 ... 20.0 and he swam it in Polar's time less 1.6 s.
+                other = _rep_end(rep, i, at_start)
+                if other is not None and clean[other] and stroke[other] == stroke[i]:
+                    expect = base if at_start else base - PUSH_OFF_S
+                    cut -= max(expect - dur[other], 0.0)
+                if excess < WALL_MIN_EXCESS_S or cut < WALL_MIN_EXCESS_S:
                     continue
-                cut = WALL_TIME_SHARE * excess
             elif at_start and stroke[i] == "freestyle" and dur[i] > FIRST_LENGTH_ESTIMATE_S:
                 cut = FIRST_LENGTH_ESTIMATE_S
             else:
@@ -256,6 +298,14 @@ def correct_wall_time(df: pd.DataFrame) -> pd.DataFrame:
         df.loc[add.index, "rest_before_s"] += add
     df.loc[hit, "wall_time_estimated"] = True
     return df
+
+
+def _rep_end(rep: np.ndarray, i: int, at_start: bool) -> int | None:
+    """Position of the other end of the rep holding position `i`, or None for a
+    one-length rep."""
+    same = np.flatnonzero(rep == rep[i])
+    j = int(same[-1] if at_start else same[0])
+    return None if j == i else j
 
 
 def _shift(df: pd.DataFrame, i, secs: float, at_start: bool | None) -> None:

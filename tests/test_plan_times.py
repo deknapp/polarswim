@@ -53,7 +53,9 @@ def _total(df, idxs):
 
 def test_the_card_puts_the_break_back_into_rest():
     df = _card("1 x 100 Free\n1 x 200 Free")
-    assert _total(df, range(1, 5)) == 96.0             # 98.4 less 2.4
+    # 98.4 less the 2.4 s break, less the first length's wall time. He timed
+    # this 100 at about 1:32.
+    assert _total(df, range(1, 5)) == 92.8
     assert df.loc[5, "duration_s"] == pytest.approx(25.6)
     assert df.loc[5, "rest_before_s"] == pytest.approx(9.6)
     # Polar's own record is kept for rankings.
