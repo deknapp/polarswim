@@ -160,6 +160,13 @@ class TestWhatMayBeRanked:
         rows = self._rows([(40.0, "undetermined")] * 4, ref)
         assert rows and all(r["speed"] is None for r in rows)
 
+    def test_drill_and_kick_sets_are_never_a_personal_best(self, ref):
+        # 11/23: the card starred both drill rows and a 36 s fin kick 50.
+        for stroke in ("drill", "kick"):
+            ref.best_rep[(25, stroke)] = {"workout_id": 1, "seconds": 10.0}
+            rows = self._rows([(10.0, stroke)] * 4, ref)
+            assert rows and not any(r["pr"] for r in rows)
+
     def test_a_named_stroke_is_still_ranked(self, ref):
         rows = self._rows([(30.0, "freestyle")] * 4, ref)
         assert rows and all(r["speed"] is not None for r in rows)

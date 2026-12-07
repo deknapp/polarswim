@@ -582,7 +582,10 @@ def sets_for_workout(df: pd.DataFrame, repairs: set[tuple[int, int]] | None = No
                 else:
                     row["speed"] = ref.speed_percentile(rep_yards, rank_seconds,
                                                         row["stroke"])
-                row["pr"] = (False if partial or row["rest_hidden"] or warmup else
+                # Drill and kick are not ranked, so they are never a best either
+                # (he asked 11/23: the card starred drill rows and a fin kick).
+                row["pr"] = (False if partial or row["rest_hidden"] or warmup
+                             or row["stroke"] in analyze.UNNAMED_STROKES else
                              ref.check_pr(rep_yards, row["stroke"], fastest,
                                           int(sub["workout_id"].iloc[0])))
                 row["best_rep_s"] = fastest
