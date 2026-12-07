@@ -630,3 +630,16 @@ def test_an_absurdly_fast_rep_at_the_days_peak_heart_rate_is_a_sprint():
     out = analyze.label_too_fast(_fast_frame(paces, reps, hr))
     assert (out["predicted"].iloc[:20] == "freestyle").all()
     assert out["predicted"].iloc[20] == "drill"
+
+
+def test_support_reps_are_split_into_kick_and_drill_by_heart_rate():
+    # 2026-12-07: kick and drill at the same pace; kick ran far cheaper.
+    import pandas as pd
+    df = pd.DataFrame(dict(
+        workout_id=1, idx=range(1, 9), rep_id=[1, 1, 2, 2, 3, 3, 4, 4],
+        predicted=["drill", "drill", "kick", "kick", "freestyle", "freestyle",
+                   "drill", "drill"],
+        hr_cost=[8.0, 10.0, 30.0, 28.0, 30.0, 32.0, 25.0, 25.0]))
+    out = analyze.split_support_by_hr(df)
+    assert out["predicted"].tolist() == ["kick", "kick", "drill", "drill",
+                                         "freestyle", "freestyle", "drill", "drill"]

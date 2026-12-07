@@ -270,6 +270,36 @@ FAST_AT_REST_RATIO = 0.90
 SPRINT_HR_RANK = 0.90
 
 
+# Kick or drill, once a rep is known to be one of them: pace cannot say which
+# for this swimmer (12/7: planned kick 29-44 s, drill 27-41 s a length), but the
+# heart can. Kick runs cheaper. On every plan day holding both, kick's median HR
+# cost sat below drill's, and against the day's median cost the planned kick
+# reps ran 0.41-0.66 and drill 0.50-1.10. Rep mean under KICK_HR_REL is kick
+# (0.85 was the best cut on the labelled lengths, 52/60).
+# On the 60 planned kick/drill lengths the detector already called support,
+# pace alone got 39 right, this 51 (any cut from 0.6 to 0.9 gives 50-52).
+KICK_HR_REL = 0.85
+
+
+def split_support_by_hr(df: pd.DataFrame) -> pd.DataFrame:
+    """Re-name every kick/drill rep by its heart-rate cost against the day's."""
+    if df.empty or "hr_cost" not in df.columns or "rep_id" not in df.columns:
+        return df
+    support = df["predicted"].isin(["kick", "drill"])
+    if not support.any():
+        return df
+    keys = [df["workout_id"], df["rep_id"]]
+    rep_cost = df["hr_cost"].groupby(keys).transform("mean")
+    day = df.groupby("workout_id")["hr_cost"].transform("median")
+    rel = rep_cost / day.where(day > 0)
+    ok = support & rel.notna()
+    if not ok.any():
+        return df
+    df = df.copy()
+    df.loc[ok, "predicted"] = np.where(rel[ok] < KICK_HR_REL, "kick", "drill")
+    return df
+
+
 def label_too_fast(df: pd.DataFrame) -> pd.DataFrame:
     """Call drill every length absurdly fast for the day."""
     if df.empty or "free_ref_s" not in df.columns:
@@ -1191,7 +1221,7 @@ def analyze(engine: Engine, workout_id: int | None = None,
 
     # After every automatic step and before the swimmer's own word: a rep is one
     # stroke, but a correction may say otherwise and must still win.
-    df = label_too_fast(enforce_rep_consistency(df))
+    df = label_too_fast(split_support_by_hr(enforce_rep_consistency(df)))
     df = plan_.apply_labels(df, plan_.labels(readings), plan_.shapes(readings))
     df = learn.apply_labels(df, labels)
 
