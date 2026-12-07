@@ -523,3 +523,28 @@ def test_a_long_rest_is_two_swims_not_a_broken_medley():
 def test_one_whole_medley_is_too_little_to_measure_a_broken_one():
     df, whole = _broken_day([([27.2, 29.6], 40.0), ([36.0, 23.2], 6.4)])
     assert patterns.detect_broken(df, whole[:1]) == []
+
+
+class TestShape:
+    """A 200 IM read from leg order when the day's 100-IM paces misfit it."""
+
+    def test_200_im_with_a_tired_free_leg(self):
+        # 2026-12-07 lengths 32-39.
+        m = patterns.match_shape(_rep([29.6, 27.2, 34.4, 35.2, 28.8, 35.2, 25.6, 27.2]))
+        assert m is not None and m.legs == analyze.IM_ORDER and m.leg_lengths == 2
+
+    def test_free_200_with_a_slow_middle_is_not_a_medley(self):
+        # 3/22 79-86: a "back" leg as fast as the fly leg.
+        assert patterns.match_shape(_rep([24.4, 24.4, 24.8, 24.8, 32.8, 32.8, 17.6, 17.6])) is None
+
+    def test_even_free_200_is_not_a_medley(self):
+        assert patterns.match_shape(_rep([26.0] * 8)) is None
+
+    def test_100s_are_left_to_the_anchors(self):
+        assert patterns.match_shape(_rep([27.2, 32.0, 32.0, 21.6])) is None
+
+    def test_detect_patterns_falls_back_to_shape(self):
+        df = _workout([[26.4, 31.2, 32.0, 24.8], [27.2, 32.0, 32.0, 21.6],
+                       [29.6, 27.2, 34.4, 35.2, 28.8, 35.2, 25.6, 27.2]])
+        found = {m.rep_id: m for m in patterns.detect_patterns(df, {})}
+        assert 3 in found and found[3].legs == analyze.IM_ORDER

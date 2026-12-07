@@ -975,9 +975,57 @@ def detect_patterns(df: pd.DataFrame,
                     m.block = block_no
                     out.append(m)
                 claimed.add(rid)
+                continue
+            shaped = match_shape(g)
+            if shaped is not None:
+                block_no += 1
+                shaped.block = block_no
+                out.append(shaped)
+                claimed.add(rid)
 
     out.sort(key=lambda m: (m.workout_id, m.idxs[0]))
     return out
+
+
+# --- medleys read by shape ------------------------------------------------
+# A 200 IM's free leg comes at the end of the swim and runs well off the free
+# this swimmer finishes a 100 IM with, so a profile measured on the day's 100s
+# misfits it: 12/7 lengths 32-39, legs 28.4 34.8 32.0 26.4 against 100-IM paces
+# 27.2 32.0 32.0 21.6, fit 0.088 vs "all back" 0.094 -> no reading, all free.
+# What still marks it is the shape, which needs no reference pace: free (last)
+# the fastest leg, fly a little slower, back and breast clearly slowest of all.
+# History-wide (25 yd, 8 or 16 lengths) this shape picks out 12 reps; 10 were
+# already read as IMs, plus 12/7 (planned 200 IM) and 5/4 44-51 (unplanned,
+# same day as a read 200 IM). The fly gap keeps out 3/22 79-86 (24.4 24.8 32.8
+# 17.6: a "back" leg as fast as fly is free with a misplaced wall).
+SHAPE_LEG_LENGTHS = (2, 4)      # 200 and 400 IMs; 100s have the anchors
+SHAPE_SLOW_RATIO = 1.15         # back and breast legs against the free leg
+SHAPE_FLY_RATIO = 1.03          # fly leg against the free leg
+SHAPE_SLOW_OVER_FLY = 1.08      # back and breast legs against the fly leg
+SHAPE_CONFIDENCE = 0.6
+
+
+def match_shape(g: pd.DataFrame) -> PatternMatch | None:
+    """Read an unbroken 200/400 as a medley from its leg order alone."""
+    g = g.sort_values("idx")
+    n = len(g)
+    if n % 4 or n // 4 not in SHAPE_LEG_LENGTHS:
+        return None
+    legs = _leg_pace(g, 4)
+    if legs is None:
+        return None
+    fly, back, breast, free = legs
+    slow = min(back, breast)
+    if not (free == legs.min() and slow >= SHAPE_SLOW_RATIO * free
+            and fly >= SHAPE_FLY_RATIO * free and slow >= SHAPE_SLOW_OVER_FLY * fly):
+        return None
+    return PatternMatch(
+        workout_id=int(g["workout_id"].iloc[0]), rep_id=int(g["rep_id"].iloc[0]),
+        set_id=int(g["set_id"].iloc[0]) if "set_id" in g.columns else 0,
+        legs=IM_ORDER, leg_lengths=n // 4,
+        leg_pace_s=[round(float(x), 2) for x in legs],
+        idxs=[int(i) for i in g["idx"]], score=0.0, margin=0.0,
+        confidence=SHAPE_CONFIDENCE, source="shape")
 
 
 # --- broken medleys ---------------------------------------------------------
