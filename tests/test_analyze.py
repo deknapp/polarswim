@@ -619,3 +619,14 @@ def test_a_fast_rep_at_resting_heart_rate_is_drill():
 def test_a_fast_rep_while_working_hard_stays_free():
     out = analyze.label_too_fast(_fast_frame([20.0] + [24.0] * 10, list(range(1, 12))))
     assert (out["predicted"] == "freestyle").all()
+
+
+def test_an_absurdly_fast_rep_at_the_days_peak_heart_rate_is_a_sprint():
+    # 2026-12-07: sprint 50s at 20.0/20.8 s on a 26 s day, heart rate 153-157,
+    # the day's highest. Same pace at an ordinary heart rate is still drill.
+    paces = [17.0, 17.0] + [24.0] * 18 + [17.0]
+    reps = [1, 1] + list(range(2, 20)) + [20]
+    hr = [158.0, 160.0] + [120.0 + i for i in range(18)] + [110.0]
+    out = analyze.label_too_fast(_fast_frame(paces, reps, hr))
+    assert (out["predicted"].iloc[:20] == "freestyle").all()
+    assert out["predicted"].iloc[20] == "drill"

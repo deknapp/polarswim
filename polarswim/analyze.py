@@ -259,8 +259,15 @@ def detect_junk(df: pd.DataFrame, hr: dict[int, np.ndarray]) -> list[tuple[int, 
 # racing: under 90% of the day's free at a heart rate below the day's 10th-
 # percentile length (12/6: 19.2-20.8 s turns at 99-105 bpm on a day that worked
 # at 150+). A real sprint 25 is never swum at resting heart rate.
+#
+# The other way round, a rep that is absurdly fast AND drives the heart into the
+# day's top tenth is a sprint, not a drill: 12/7 his sprint 50s logged 20.0/20.8
+# and 22.4/19.2 s on a 26 s day at 153-157 bpm, the day's peak, and this rule had
+# called the first one drill. Across the history the rule's other catches sit
+# low in their day's heart rate (all but 7 under the 75th percentile).
 TOO_FAST_RATIO = 0.80
 FAST_AT_REST_RATIO = 0.90
+SPRINT_HR_RANK = 0.90
 
 
 def label_too_fast(df: pd.DataFrame) -> pd.DataFrame:
@@ -279,6 +286,14 @@ def label_too_fast(df: pd.DataFrame) -> pd.DataFrame:
     ratio = (pace / df["free_ref_s"]).groupby(keys).transform("mean")
     hit = whole & (ratio < TOO_FAST_RATIO)
     if "hr_abs" in df.columns and "workout_id" in df.columns:
+        rep_peak = df["hr_abs"].groupby(keys).transform("max")
+        rank = pd.Series(np.nan, index=df.index)
+        for _, day in df.groupby("workout_id"):
+            hr = day["hr_abs"].dropna().to_numpy()
+            if hr.size:
+                rank.loc[day.index] = [(hr < v).mean() if v == v else np.nan
+                                       for v in rep_peak.loc[day.index]]
+        hit &= ~(rank >= SPRINT_HR_RANK)
         p10 = df.groupby("workout_id")["hr_abs"].transform(
             lambda h: np.nanpercentile(h, 10) if h.notna().any() else np.nan)
         rep_hr = df["hr_abs"].groupby(keys).transform("mean")
