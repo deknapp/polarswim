@@ -257,6 +257,17 @@ def correct_wall_time(df: pd.DataFrame) -> pd.DataFrame:
             if hidden[i] or not (at_start or at_end):
                 continue
             base = usual(i) if clean[i] else None
+            # A sprint among easy reps of the same distance: the set's later
+            # lengths are the easy ones, and against them nothing in the sprint
+            # looks long (12/7: 20.0 20.8 and 22.4 19.2 in a set whose other
+            # free lengths ran 24-26 s). With no middle of its own, the rep's
+            # other length is the better reference when it is the faster one.
+            other = _rep_end(rep, i, at_start)
+            if (base is not None and at_start and other is not None
+                    and len(in_rep.get((rep[i], stroke[i]), [])) < WALL_MIN_IN_REP
+                    and clean[other] and stroke[other] == stroke[i]
+                    and dur[other] < base):
+                base = float(dur[other])
             if base is not None:
                 if at_start:
                     # All of a normal first length's excess, but no more than a

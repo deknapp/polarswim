@@ -414,6 +414,19 @@ def test_a_fifty_is_read_against_its_sets_second_lengths():
     assert out["duration_s"].tolist()[::2] == pytest.approx([21.2, 21.2, 21.2])
 
 
+def test_a_sprint_fifty_among_easy_ones_is_read_against_itself():
+    # 2026-12-07: sprint 50s 22.4 19.2 in a set whose other 50s ran 26 s a
+    # length. Against those, nothing in the sprint looks long.
+    rows = _one_swim([22.4, 19.2], rep=1)
+    for k in range(3):
+        rows += _one_swim([26.4, 26.4], start=100.0 + 70.0 * k, rep=k + 2)
+    df = _swim(rows)
+    df["set_id"] = 1
+    out = report.correct_wall_time(df)
+    assert out["duration_s"].iloc[0] == pytest.approx(19.2 - 2.0)
+    assert out["duration_s"].iloc[1] == 19.2
+
+
 def test_a_detected_medley_length_is_not_compared_with_other_strokes():
     rows = [(1, 0.0, 34.0, "backstroke"), (1, 34.0, 30.0, "breaststroke"),
             (1, 64.0, 24.0, "freestyle"), (1, 88.0, 28.0, "butterfly")]
