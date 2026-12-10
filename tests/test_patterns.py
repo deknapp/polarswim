@@ -248,6 +248,34 @@ class TestLadders:
         assert self._detect([[26.4, 28.8, 29.6, 24.0], [26.4, 29.6, 24.0],
                              [29.6, 28.0, 23.2]]) == []
 
+    def test_a_lone_25_between_rungs_does_not_stop_the_descent(self):
+        """2026-12-09 as recorded: the climb, the 100 IM, a lone 25 free, then
+        75 back/breast/free, 50 breast/free, 25 free."""
+        found = self._detect([[26.4], [28.0, 30.4], [31.2, 30.4, 32.0],
+                              [27.2, 30.4, 29.6, 22.4], [24.0],
+                              [28.8, 27.2, 22.4], [32.0, 20.8], [21.6]])
+        assert [m.name for m in found] == [
+            "fly", "fly/back", "IM no free", "IM", "IM no fly", "breast/free", "free"]
+        assert 5 not in {m.rep_id for m in found}
+        assert len({m.block for m in found}) == 1
+
+    def test_only_one_stray_length_is_stepped_over(self):
+        found = self._detect([[26.4], [28.0, 30.4], [31.2, 30.4, 32.0],
+                              [27.2, 30.4, 29.6, 22.4], [24.0],
+                              [28.8, 27.2, 22.4], [23.0], [32.0, 20.8], [21.6]])
+        assert [m.name for m in found][-1] == "IM no fly"
+
+    def test_a_freestyle_pyramid_with_a_stray_is_not_a_rotated_medley(self):
+        """2026-09-13 as recorded: a free pyramid with a lone 29.6 after a
+        three-minute break at the top."""
+        assert self._detect([[24.8], [25.6, 24.8], [24.8, 21.6, 24.8],
+                             [26.4, 22.4, 22.4, 27.2], [29.6], [23.2, 20.8, 20.8],
+                             [24.8, 20.8], [25.6]]) == []
+
+    def test_no_stray_is_stepped_over_on_the_climb(self):
+        assert self._detect([[26.4], [28.0, 30.4], [24.0], [31.2, 30.4, 32.0],
+                             [27.2, 30.4, 29.6, 22.4]]) == []
+
     def test_a_freestyle_ladder_of_the_same_shape_is_not_a_medley(self):
         assert self._detect(self.FREE_LADDER) == []
 

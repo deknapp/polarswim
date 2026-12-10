@@ -692,6 +692,17 @@ LADDER_PYRAMID_MIN_DAY_RATIO = 1.15
 # unbroken swim to the watch. So a rep may hold two neighbouring rungs back to
 # back and is read as both. Never more than two: three rungs in one swim is a
 # longer rep that happens to divide, not a ladder.
+# 2026-12-09 swam 25, 50, 75, 100 IM, then a lone 25 free (24.0 s, 10 s after the
+# 100), then came down 75 back/breast/free, 50 breast/free, 25 free. The lone
+# length broke the walk down, so only the climb was read and the descent went
+# down as free. One single length between rungs ON THE WAY DOWN is stepped over
+# and left to the per-length classifier; it never counts as a rung, and a stray
+# where the next rung would itself be one length is not a stray but the rung.
+# A ladder that needed one has less shape behind it, so it is read strictly: no
+# rotated orders, no lower pyramid bar. Without that, 9/13 and 9/16 read their
+# freestyle pyramids (with a stray after a long break) as breast-led medleys, and
+# letting the climb step over one read 8/19 as a reverse ladder with a 20.8 fly.
+LADDER_MAX_STRAYS = 1
 
 
 @dataclass
@@ -735,7 +746,7 @@ def _shoulder(g: pd.DataFrame | None, L: int, step: int) -> bool:
                               or _two_rungs(g, L, n, step) is not None)
 
 
-def _find_ladders(w: pd.DataFrame) -> list[tuple[int, list[_Rung]]]:
+def _find_ladders(w: pd.DataFrame) -> list[tuple[int, list[_Rung], int]]:
     """Runs of consecutive reps that climb to a full medley and/or descend from one.
 
     Each run is built outwards from a four-leg rep, one leg fewer per rung in both
@@ -744,7 +755,7 @@ def _find_ladders(w: pd.DataFrame) -> list[tuple[int, list[_Rung]]]:
     the neighbour of a peak has to start with three legs.
     """
     reps = {int(rid): g.sort_values("idx") for rid, g in w.groupby("rep_id")}
-    out: list[tuple[int, list[_Rung]]] = []
+    out: list[tuple[int, list[_Rung], int]] = []
     used: set[int] = set()
     n = len(IM_ORDER)
     for rid in sorted(reps):
@@ -761,24 +772,38 @@ def _find_ladders(w: pd.DataFrame) -> list[tuple[int, list[_Rung]]]:
         if second is not None and _shoulder(reps.get(rid - 1), L, -1) \
                 and _shoulder(reps.get(rid + 2), L, 1):
             rungs, last = [peak, second], rid + 1
+        strays = 0
         for step in (-1, 1):
             k, r = n, (rid if step < 0 else last)
             while k > 1 and r + step in reps and r + step not in used:
                 nxt_g = reps[r + step]
                 one = _rung(nxt_g, L, k - 1)
                 nxt = [one] if one is not None else _two_rungs(nxt_g, L, k - 1, step)
+                if not nxt and step > 0 and strays < LADDER_MAX_STRAYS \
+                        and len(nxt_g) == L \
+                        and k - 1 > 1 and r + 2 * step in reps \
+                        and r + 2 * step not in used:
+                    # A lone length between two rungs is stepped over, not read.
+                    after = reps[r + 2 * step]
+                    one = _rung(after, L, k - 1)
+                    nxt = [one] if one is not None else \
+                        _two_rungs(after, L, k - 1, step)
+                    if nxt:
+                        strays += 1
+                        r += step
                 if not nxt:
                     break
                 rungs = nxt + rungs if step < 0 else rungs + nxt
                 k, r = k - len(nxt), r + step
         if len(rungs) >= LADDER_MIN_REPS:
-            out.append((L, rungs))
+            out.append((L, rungs, strays))
             used |= {x.rep_id for x in rungs}
     return out
 
 
 def _read_ladder(L: int, rungs: list[_Rung],
-                 day_free_s: float = float("nan")) -> list[PatternMatch]:
+                 day_free_s: float = float("nan"),
+                 strict: bool = False) -> list[PatternMatch]:
     """Name every length of a ladder by its shape, or decline.
 
     Every reading the shape allows is scored the same way — each stroke's lengths
@@ -799,7 +824,7 @@ def _read_ladder(L: int, rungs: list[_Rung],
                     front = climb_drops_front if i < top else descent_drops_front
                     wins.append(tuple(order[n - r.k:]) if front else tuple(order[:r.k]))
                 readings.setdefault(tuple(wins), reverse)
-    if len(rungs) >= LADDER_ROTATED_MIN_RUNGS:
+    if len(rungs) >= LADDER_ROTATED_MIN_RUNGS and not strict:
         for turn in range(1, n):
             order = IM_ORDER[turn:] + IM_ORDER[:turn]
             readings.setdefault(tuple(tuple(order[:r.k]) for r in rungs), True)
@@ -860,14 +885,15 @@ def _read_ladder(L: int, rungs: list[_Rung],
         single = min(fit(p, [s for s in legs for _ in range(L)]) for legs, _ in whole)
         if single <= fit(p, split):
             keep = rungs[:i] if i > top else rungs[j + 1:]
-            return _read_ladder(L, keep, day_free_s) if len(keep) >= LADDER_MIN_REPS else []
+            return _read_ladder(L, keep, day_free_s, strict) \
+                if len(keep) >= LADDER_MIN_REPS else []
     free = paces[strokes == "freestyle"]
     other = paces[strokes != "freestyle"]
     gap = float(np.median(other)) / float(np.median(free))
     overall = float(np.median(paces))
     null = float(np.mean(np.abs(paces - overall) / overall))
     margin = null / max(err, 1e-9)
-    easier = (whole_pyramid and np.isfinite(day_free_s)
+    easier = (not strict and whole_pyramid and np.isfinite(day_free_s)
               and float(np.median(other)) >= LADDER_PYRAMID_MIN_DAY_RATIO * day_free_s)
     if gap < (LADDER_PYRAMID_MIN_GAP if easier else LADDER_MIN_GAP) \
             or margin < (LADDER_PYRAMID_MARGIN if easier else LADDER_MARGIN):
@@ -926,8 +952,9 @@ def detect_patterns(df: pd.DataFrame,
         # needs no reference pace, and a day whose pace cannot part the strokes
         # is exactly the day they are for.
         claimed: set[int] = set()
-        for L, rungs in _find_ladders(w):
-            found = _read_ladder(L, rungs, float(np.percentile(w["pace_s"], 15)))
+        for L, rungs, strays in _find_ladders(w):
+            found = _read_ladder(L, rungs, float(np.percentile(w["pace_s"], 15)),
+                                 strict=strays > 0)
             if not found:
                 continue
             block_no += 1
