@@ -383,3 +383,70 @@ def without_trains(matches: list, readings: list[Reading]) -> list:
     taken = {(r.workout_id, i) for r in readings for i in r.idxs}
     return [m for m in matches
             if not any((m.workout_id, i) in taken for i in m.idxs)]
+
+
+# --- rest folded into a length, off the clock ------------------------------
+# 2026-12-11 swam 100s with a few seconds at the wall between some of them, and
+# Polar logged no rest there: three 100s came through as one "300" (lengths
+# 34-45), the first length of the second and third 100s 31.2 s against ~25.
+# Off a send-off nothing above recuts it. What marks it is the period: the
+# slowest lengths of the swim fall exactly every 100 (or every 50), every one
+# of them clearly slower than the rest, and the reps beside it in the workout
+# are that distance. A fade or a misplaced wall does not land on a period.
+FOLD_PERIODS = (4,)          # 100s in a 25 pool. Not 50s: every other length
+# runs slow in plenty of unbroken swims (a planned 150 pull on 12/7 cut into 50s).
+FOLD_MIN_SUBREPS = 3
+FOLD_RATIO = 1.12            # a boundary length against the swim's others (median)
+FOLD_MIN_S = 3.0             # ...and at least this many seconds over it
+
+
+def split_folded(df: pd.DataFrame, planned: set[int] | frozenset = frozenset(),
+                 trains: list[Train] | tuple = ()) -> pd.DataFrame:
+    """Cut a swim where Polar folded the rest between reps into a length."""
+    if df.empty or "rep_id" not in df.columns:
+        return df
+    df = df.sort_values(["workout_id", "idx"]).reset_index(drop=True)
+    in_train = {(tr.workout_id, i) for tr in trains for i in tr.idxs}
+    lengths = df.groupby(["workout_id", "rep_id"])["idx"].size().to_dict()
+    starts: set[tuple[int, int]] = set()
+    for (wid, rid), g in df.groupby(["workout_id", "rep_id"], sort=True):
+        w = int(wid)
+        if w in planned or any((w, int(i)) in in_train for i in g["idx"]):
+            continue
+        d = g["duration_s"].to_numpy(dtype=float)
+        n = len(d)
+        if not np.all(np.isfinite(d)):
+            continue
+        for P in FOLD_PERIODS:
+            if n % P or n // P < FOLD_MIN_SUBREPS:
+                continue
+            b = np.arange(P, n, P)
+            others = np.setdiff1d(np.arange(n), b)
+            med = float(np.median(d[others]))
+            if d[b].min() < max(FOLD_RATIO * med, med + FOLD_MIN_S) \
+                    or d[others].max() >= d[b].min():
+                continue
+            if not any(lengths.get((wid, rid + s)) == P for s in (-1, 1)):
+                continue
+            starts |= {(w, int(g["idx"].iloc[k])) for k in b}
+            break
+    if not starts:
+        return df
+    key = list(zip(df["workout_id"].astype(int), df["idx"].astype(int)))
+    cut = pd.Series([k in starts for k in key], index=df.index)
+    prev = df.groupby("workout_id")["rep_id"].shift(1)
+    new_rep = prev.isna() | (df["rep_id"] != prev) | cut
+    df["rep_id"] = new_rep.groupby(df["workout_id"]).cumsum().astype(int)
+    df["rep_lengths"] = df.groupby(["workout_id", "rep_id"])["idx"].transform("size")
+    if "rest_hidden" not in df.columns:
+        df["rest_hidden"] = False
+    df.loc[cut.to_numpy(), "rest_hidden"] = True
+    # Sets, re-cut only where reps changed: a run of reps of one distance.
+    touched = {w for w, _ in starts}
+    for w in touched:
+        m = df["workout_id"] == w
+        reps = df.loc[m].drop_duplicates("rep_id")[["rep_id", "rep_lengths"]]
+        ch = reps["rep_lengths"] != reps["rep_lengths"].shift(1)
+        sid = dict(zip(reps["rep_id"], ch.cumsum().astype(int)))
+        df.loc[m, "set_id"] = df.loc[m, "rep_id"].map(sid).astype(int)
+    return df

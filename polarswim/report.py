@@ -111,6 +111,7 @@ def classified_lengths(engine: Engine, workout_id: int | None = None,
     from . import sendoff
     trains = sendoff.find_trains(df[~df["workout_id"].isin(list(readings))])
     df = sendoff.recut(df, trains)
+    df = sendoff.split_folded(df, set(readings), trains)
     hr = analyze.load_hr(engine, sorted(df["workout_id"].unique().tolist()))
     df = analyze.add_features(df, hr)
     # Repairs are applied here too, so the card, the image and the web UI all
@@ -214,6 +215,15 @@ def correct_wall_time(df: pd.DataFrame) -> pd.DataFrame:
         factor = g["length_factor"].to_numpy(dtype=float)
         hidden = (g["rest_hidden"].fillna(False).to_numpy(dtype=bool)
                   | g["plan_timed"].fillna(False).to_numpy(dtype=bool))
+        # A lone record the plan says held more than one length (12/11: one
+        # 52.8 s record, planned as a 50) is measured against that many usual
+        # lengths, not against one: as a slow 25 it lost 17 s to "wall time".
+        held = np.ones(len(g))
+        if "plan_yards" in g.columns and "rep_lengths" in g.columns:
+            yd = g["pool_m"].to_numpy(dtype=float) / 0.9144
+            n = np.round(g["plan_yards"].to_numpy(dtype=float) / yd)
+            lone = (g["rep_lengths"].to_numpy() == 1) & np.isfinite(n) & (n > 1)
+            held[lone] = n[lone]
         named_by_him = g["label_source"].isin(["plan", "corrected"]).to_numpy()
         gap = start[1:] - (start[:-1] + dur[:-1])
         off_stop = np.r_[True, gap > analyze.REST_GAP_S]
@@ -270,6 +280,7 @@ def correct_wall_time(df: pd.DataFrame) -> pd.DataFrame:
                     and dur[other] < base):
                 base = float(dur[other])
             if base is not None:
+                base *= held[i]
                 if at_start:
                     # All of a normal first length's excess, but no more than a
                     # wall's worth: a far longer one (a missed wall, a folded

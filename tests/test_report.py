@@ -448,3 +448,15 @@ def test_a_planned_stroke_is_compared_with_that_stroke_on_the_day():
     df["label_source"] = "plan"
     out = report.correct_wall_time(df)
     assert out["duration_s"].iloc[-1] == pytest.approx(36.0 - 0.6 * 4.0)
+
+
+def test_a_lone_record_planned_as_a_50_is_trimmed_as_a_50():
+    """2026-12-11 length 75: one 52.8 s record, planned `1 x 50 Free`."""
+    rows = [(1, 24.0 * k, 24.0, "freestyle") for k in range(6)] + \
+        [(2, 200.0, 52.8, "freestyle")]
+    df = _swim(rows).assign(set_id=[1] * 6 + [2], rep_lengths=[6] * 6 + [1],
+                            plan_yards=[150] * 6 + [50], label_source="plan")
+    out = report.correct_wall_time(df)
+    # Against two usual lengths (2 x 24 less the push-off): the usual most a
+    # first length gives up, 6 s. As one slow 25 it gave up 17.
+    assert out["duration_s"].iloc[-1] == pytest.approx(46.8)

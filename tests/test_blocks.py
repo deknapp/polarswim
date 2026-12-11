@@ -43,3 +43,35 @@ def test_one_workouts_blocks_are_named_together_and_only_when_clear():
     assert slow == ["backstroke", "backstroke"]
     out = blocks.label_blocks(df.assign(predicted="freestyle", confidence=0.5), found)
     assert out["mixed_rep"].all() and set(out["pattern"]) == {"free+blocks"}
+
+
+# 2026-12-11 lengths 8-25: 100 free, 75 free/25 back, 50/50, 25 free/75 back,
+# then the back (Polar: 50). Read as IMs before; he swam no fly and no breast.
+PROGRESSION = ([24.8, 22.4, 24.0, 20.0], [26.4, 22.4, 24.8, 30.4],
+               [25.6, 24.8, 32.0, 33.6], [24.8, 30.4, 32.0, 29.6], [31.2, 29.6])
+
+
+def test_free_handing_over_to_back_a_length_per_rep_is_one_set():
+    df = _set(*PROGRESSION, rest=12.0).assign(free_ref_s=23.2)
+    found = blocks.detect_progressions(df, {"_back_breast": {"split": 1.20,
+                                                             "back_slower": 1.0}})
+    labels = {i: s for r in found for i, s in r.labels.items()}
+    slow = [i for i, s in labels.items() if s != "freestyle"]
+    assert len(found) == 5
+    assert slow == [8, 11, 12, 14, 15, 16, 17, 18]
+    assert {labels[i] for i in slow} == {"backstroke"}
+    # On the split, the slow stroke is not guessed.
+    found = blocks.detect_progressions(df, {"_back_breast": {"split": 1.33,
+                                                             "back_slower": 1.0}})
+    assert {s for r in found for s in r.labels.values()} == {"freestyle", "undetermined"}
+
+
+def test_free_100s_that_fade_unevenly_are_not_a_progression():
+    fade = ([24, 24, 24, 24], [24, 24, 24, 29], [24, 24, 24, 30], [24, 24, 29, 30])
+    df = _set(*fade, rest=12.0).assign(free_ref_s=23.2)
+    assert blocks.detect_progressions(df) == []
+
+
+def test_planned_workouts_are_not_read_as_progressions():
+    df = _set(*PROGRESSION, rest=12.0).assign(free_ref_s=23.2)
+    assert blocks.detect_progressions(df, planned={1}) == []

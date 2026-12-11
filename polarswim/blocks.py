@@ -204,3 +204,124 @@ def without_blocks(matches: list, found: list[BlockRep]) -> list:
     taken = {(r.workout_id, i) for r in found for i in r.idxs}
     return [m for m in matches
             if not any((m.workout_id, i) in taken for i in m.idxs)]
+
+
+# --- progressions ----------------------------------------------------------
+# 2026-12-11 opened with `100 free, 75 free/25 back, 50/50, 25 free/75 back,
+# back`: one stroke handing over to another a length at a time. Rep by rep
+# that is the shape `read_rep` refuses (a free swim that slows at the end is
+# how a tired swimmer finishes), and the medley reader took it instead: the
+# 25 free/75 back rep anchored as a reverse IM (24.8 then three ~30.4 s
+# lengths), and every rep round it read fly/back/breast/free. He swam no fly
+# and no breast that day.
+#
+# What a fade never does is move its boundary by exactly one length per rep.
+# So a progression is read only as a set: three or more consecutive reps,
+# each a run of free lengths then a run of slow ones (or slow then free), the
+# slow share stepping the same way every rep, and at least two reps holding
+# both strokes, those one length apart. The set may open on an all-free rep
+# and close on an all-slow one, of any distance. Every slow length in the set
+# must be one level (`PROG_SLOW_SPREAD`): one stroke. Which stroke is named
+# by the learned back/breast split, as for blocks.
+PROG_MIN_REPS = 3
+PROG_MIN_MIXED = 2
+PROG_FAST_MAX = 1.15         # a free length against the day's reference
+PROG_SLOW_MIN = 1.18         # a slow length against it
+PROG_SEP = 1.10              # quickest slow length against slowest free one, in a rep
+PROG_SLOW_SPREAD = 1.25      # slowest slow length against quickest, set-wide
+
+
+def _prog_shape(p: np.ndarray, ref: float, tail: bool) -> int | None:
+    """Slow lengths at the rep's tail (or head), or None if not that shape."""
+    if not np.all(np.isfinite(p)) or (p <= 0).any():
+        return None
+    slow = p >= PROG_SLOW_MIN * ref
+    fast = p <= PROG_FAST_MAX * ref
+    if not np.all(slow | fast):
+        return None
+    flags = slow[::-1] if not tail else slow
+    k = int(flags.sum())
+    # fast...fast slow...slow, read from the front for a tail, the back for a head
+    if not (np.all(~flags[:len(p) - k]) and np.all(flags[len(p) - k:])):
+        return None
+    if 0 < k < len(p) and p[slow].min() < PROG_SEP * p[fast].max():
+        return None
+    return k
+
+
+def _prog_ok(run: list[tuple[pd.DataFrame, int]]) -> bool:
+    if len(run) < PROG_MIN_REPS:
+        return False
+    fr = [k / len(g) for g, k in run]
+    if not (all(b > a for a, b in zip(fr, fr[1:]))
+            or all(b < a for a, b in zip(fr, fr[1:]))):
+        return False
+    mixed = [(len(g), k) for g, k in run if 0 < k < len(g)]
+    if len(mixed) < PROG_MIN_MIXED or len({n for n, _ in mixed}) != 1:
+        return False
+    if any(abs(b[1] - a[1]) != 1 for a, b in zip(mixed, mixed[1:])):
+        return False
+    # Pure reps only at the ends.
+    inner = run[1:-1]
+    if any(k in (0, len(g)) for g, k in inner):
+        return False
+    return True
+
+
+def detect_progressions(df: pd.DataFrame, params: dict | None = None,
+                        skip: set[tuple[int, int]] | None = None,
+                        planned: set[int] | frozenset = frozenset()) -> list[BlockRep]:
+    """Sets of reps handing freestyle over to one other stroke a length at a time."""
+    if df.empty or "rep_id" not in df.columns or "free_ref_s" not in df.columns:
+        return []
+    params, skip = params or {}, skip or set()
+    out: list[BlockRep] = []
+    for wid, W in df.groupby("workout_id", sort=True):
+        w = int(wid)
+        if w in planned:
+            continue
+        ref = float(W["free_ref_s"].iloc[0])
+        if not np.isfinite(ref) or ref <= 0:
+            continue
+        reps = [g.sort_values("idx") for _, g in W.groupby("rep_id", sort=True)]
+        taken: set[int] = set()
+        for tail in (True, False):
+            i = 0
+            while i < len(reps):
+                best: list[tuple[pd.DataFrame, int]] = []
+                run: list[tuple[pd.DataFrame, int]] = []
+                for g in reps[i:]:
+                    rid = int(g["rep_id"].iloc[0])
+                    k = None if (w, rid) in skip or rid in taken or len(g) < 2 \
+                        else _prog_shape(g["pace_s"].to_numpy(dtype=float), ref, tail)
+                    if k is None:
+                        break
+                    run.append((g, k))
+                    if len(run) >= 2 and not _prog_ok(run) and len(run) >= PROG_MIN_REPS:
+                        # stop growing once it stops being one
+                        if _prog_ok(run[:-1]):
+                            break
+                    if _prog_ok(run):
+                        best = list(run)
+                if not best:
+                    i += 1
+                    continue
+                slow = np.concatenate([g["pace_s"].to_numpy(dtype=float)[
+                    (np.arange(len(g)) >= len(g) - k) if tail else (np.arange(len(g)) < k)]
+                    for g, k in best])
+                if slow.max() > PROG_SLOW_SPREAD * slow.min():
+                    i += 1
+                    continue
+                stroke = _name(float(np.median(slow)) / ref, params)
+                for g, k in best:
+                    n = len(g)
+                    idxs = [int(x) for x in g["idx"]]
+                    is_slow = [(q >= n - k) if tail else (q < k) for q in range(n)]
+                    out.append(BlockRep(
+                        w, int(g["rep_id"].iloc[0]), idxs, 1,
+                        [q for q in range(n) if is_slow[q]],
+                        float(np.median(slow)) / ref,
+                        {i_: stroke if s else "freestyle" for i_, s in zip(idxs, is_slow)}))
+                    taken.add(int(g["rep_id"].iloc[0]))
+                i += len(best)
+    return out

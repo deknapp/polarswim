@@ -1087,8 +1087,21 @@ def read_structure(df: pd.DataFrame, params: dict, ratios: dict[str, float],
     # ...and so is a swim of whole legs of free and one other stroke (`75 Back/
     # 150 Free/75 Back`), which is too much of the other stroke to be inserts.
     blocked = blk.detect_blocks(df, params, skip={(r.workout_id, r.rep_id) for r in found})
+    # ...and a set that hands free over to one other stroke a length per rep
+    # (`100 free, 75/25 back, 50/50, 25/75`), read as a set; see `blocks`.
+    blocked += blk.detect_progressions(
+        df, params, skip={(r.workout_id, r.rep_id) for r in [*found, *blocked]},
+        planned=set(readings))
+    patterns_ = pat.detect_patterns(df, ratios, anchors)
     matches = blk.without_blocks(ins.without_inserts(plan_.without_planned(
-        pat.detect_patterns(df, ratios, anchors), readings), found), blocked)
+        patterns_, readings), found), blocked)
+    # A ladder that lost a rung to anything above (a block reading, the plan) is
+    # no ladder: drop all of it. 2026-12-11's progression set took the "100 IM"
+    # peak of a ladder read from warm-up lengths 2-11, leaving fly/back rungs.
+    kept = {id(m) for m in matches}
+    lost = {(m.workout_id, m.block) for m in patterns_
+            if m.source == "ladder" and id(m) not in kept}
+    matches = [m for m in matches if (m.workout_id, m.block) not in lost]
     # An odd/even reading of a send-off train outranks both: it reads the rep
     # boundaries Polar missed, which the medley windows were matched across.
     parity = sendoff.read_parity(df, trains, ratios)
@@ -1151,6 +1164,7 @@ def analyze(engine: Engine, workout_id: int | None = None,
     from . import sendoff
     trains = sendoff.find_trains(df[~df["workout_id"].isin(list(readings))])
     df = sendoff.recut(df, trains)
+    df = sendoff.split_folded(df, set(readings), trains)
     df = add_features(df, hr)
 
     # Repair first, then classify. An uncorrected merge carries a doubled time and

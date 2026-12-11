@@ -162,3 +162,12 @@ def test_100s_cut_into_50s_are_not_a_cycle():
     units = [[i, i + 1] for i in range(1, 33, 2)]
     assert alternation._cycles(1, units, [True] * 16, pace, 25.6, {})
     assert not alternation._cycles(1, units, [False] * 16, pace, 25.6, {})
+
+
+def test_easy_free_100s_every_other_rep_are_not_a_stroke_parity():
+    """2026-12-11 79-105: free 100s at ~24.5 s, every other one easy at ~27."""
+    fast, easy = [24.8, 22.4, 24.8, 24.8], [26.4, 25.6, 28.8, 27.2]
+    dur = (fast + easy) * 3 + fast
+    rest = ([20.0, 0, 0, 0]) * 7
+    df = _featured(dur, gaps=rest).assign(predicted="freestyle")
+    assert alternation.read_alternation(df, set()) == []

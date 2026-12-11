@@ -3,7 +3,7 @@
 import pandas as pd
 
 from polarswim import analyze, sendoff
-from tests.test_analyze import _featured
+from tests.test_analyze import _featured, _lengths
 
 # The 25 x 50 on 1:00 from 2026-10-23, as Polar logged it (lengths 33-78):
 # rep 8 sat out, 30 s extra after rep 13, and after the IM reps the rest is
@@ -113,3 +113,21 @@ def test_the_card_shows_the_two_halves_as_two_rows():
     assert rows[1]["pattern"] == "fl/bk ⇄ bk/br"
     # The free row's time is the free 50s that ended in a rest Polar saw.
     assert not rows[0]["rest_hidden"] and rows[0]["rep_seconds"] < 55
+
+
+def test_rest_folded_into_every_fourth_length_cuts_100s():
+    """2026-12-11 lengths 34-45: three 100s Polar logged as one 300."""
+    dur = [24.8, 24.0, 23.2, 24.8] + [26.4, 24.0, 26.4, 24.0, 31.2, 24.0, 26.4,
+                                      27.2, 31.2, 24.0, 27.2, 26.4] + [26.4, 24.0, 25.6, 25.6]
+    gaps = [10.0, 0, 0, 0] + [5.0] + [0] * 11 + [40.0, 0, 0, 0]
+    df = sendoff.split_folded(analyze.assign_sets(_lengths(dur, gaps=gaps)))
+    assert df.groupby("rep_id").size().tolist() == [4] * 5
+    assert df.loc[df["rest_hidden"], "idx"].tolist() == [9, 13]
+
+
+def test_a_300_without_a_period_is_left_whole():
+    dur = [24.8, 24.0, 23.2, 24.8] + [26.4, 24.0, 26.4, 24.0, 25.2, 24.0, 31.2,
+                                      27.2, 25.6, 24.0, 27.2, 26.4]
+    gaps = [10.0, 0, 0, 0] + [5.0] + [0] * 11
+    df = sendoff.split_folded(analyze.assign_sets(_lengths(dur, gaps=gaps)))
+    assert df.groupby("rep_id").size().tolist() == [4, 12]

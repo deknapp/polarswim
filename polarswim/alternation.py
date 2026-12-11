@@ -90,6 +90,12 @@ CYCLE_SPLIT = 1.15           # fast pair under this x the day's free, slow pair 
 CYCLE_GAP = 1.05             # slowest fast 50 against quickest slow 50
 CYCLE_OWN_REP = 0.75         # share of the 50s that must be a Polar rep of their own
 GROUP_AGREE = 2 / 3          # share of a slow sub-group that must be FS
+# The slow parity's typical rep against the fast parity's, mean pace to mean
+# pace. 2026-12-11 swam free 100s at 24-25 s a length with an easy one at 27
+# every other rep for a stretch; that read as `odd free / even stroke` and the
+# easy 100s went undetermined. A stroke rep runs 1.25x free or more; easy free
+# 1.10x.
+PARITY_SEP = 1.12
 CONFIDENCE = 0.6
 
 
@@ -184,6 +190,11 @@ def _parity(w: int, run, toks, pred) -> Reading | None:
         if np.mean([t == "F" for t in s]) > PARITY_SLOW_MAX_F:
             continue
         if np.mean([t != "F" for t in s]) < PARITY_AGREE:
+            continue
+        mean = [None if g is None else float(g["pace_s"].mean()) for g in run]
+        fm = [m for m in mean[fast::2] if m is not None]
+        sm = [m for m in mean[1 - fast::2] if m is not None]
+        if np.median(sm) < PARITY_SEP * np.median(fm):
             continue
         slow_slots = [k for k in range(1 - fast, len(run), 2)]
         groups = [[k for q, k in enumerate(slow_slots) if q % 2 == p] for p in (0, 1)]
